@@ -1,0 +1,370 @@
+================================================================================
+                    Twitter自動投稿ツール 設計書
+================================================================================
+
+作成日: 2024年12月12日
+バージョン: 1.0
+
+================================================================================
+1. システム構成
+================================================================================
+
+1.1 技術スタック
+----------------
+- プログラミング言語: Python 3.8+
+- Twitter APIライブラリ: Tweepy 4.x
+- スケジューラー: APScheduler
+- 設定管理: PyYAML
+- CLI: Click
+- データ保存: SQLite
+
+1.2 ディレクトリ構成
+--------------------
+
+twitter-auto-poster/
+├── README.md                    # プロジェクト説明
+├── requirements.txt             # 依存パッケージ
+├── setup.py                     # インストール設定
+├── config/
+│   ├── config.yaml              # アプリケーション設定
+│   └── config.example.yaml      # 設定ファイルサンプル
+├── src/
+│   ├── __init__.py
+│   ├── main.py                  # エントリーポイント
+│   ├── cli.py                   # CLIコマンド定義
+│   ├── twitter/
+│   │   ├── __init__.py
+│   │   ├── client.py            # Twitter APIクライアント
+│   │   └── poster.py            # 投稿処理
+│   ├── scheduler/
+│   │   ├── __init__.py
+│   │   └── scheduler.py         # スケジューラー処理
+│   ├── storage/
+│   │   ├── __init__.py
+│   │   ├── database.py          # DB操作
+│   │   └── models.py            # データモデル
+│   └── utils/
+│       ├── __init__.py
+│       ├── config.py            # 設定読み込み
+│       └── logger.py            # ログ設定
+├── templates/                   # テンプレート保存ディレクトリ
+├── logs/                        # ログ出力ディレクトリ
+├── data/                        # データ保存ディレクトリ
+│   └── posts.db                 # SQLiteデータベース
+├── tests/                       # テストコード
+│   ├── __init__.py
+│   ├── test_client.py
+│   ├── test_poster.py
+│   └── test_scheduler.py
+└── docs/                        # ドキュメント
+    ├── requirements_specification.txt
+    └── design_specification.txt
+
+================================================================================
+2. モジュール設計
+================================================================================
+
+2.1 twitter/client.py - Twitter APIクライアント
+-----------------------------------------------
+
+クラス: TwitterClient
+責務: Twitter API v2との通信を担当
+
+メソッド:
+  - __init__(credentials): 認証情報を使ってクライアント初期化
+  - authenticate(): API認証を実行
+  - post_tweet(text, media_ids=None): ツイートを投稿
+  - upload_media(file_path): メディアをアップロード
+  - get_rate_limit_status(): Rate Limit状態を取得
+
+2.2 twitter/poster.py - 投稿処理
+--------------------------------
+
+クラス: TweetPoster
+責務: ツイート投稿のビジネスロジックを担当
+
+メソッド:
+  - __init__(client, storage): 依存オブジェクトを注入
+  - post(tweet_content): ツイートを投稿し結果を記録
+  - post_with_media(tweet_content, media_paths): 画像付きツイート投稿
+  - post_from_template(template_id, variables): テンプレートから投稿
+  - retry_failed(): 失敗した投稿をリトライ
+
+2.3 scheduler/scheduler.py - スケジューラー
+-------------------------------------------
+
+クラス: PostScheduler
+責務: 投稿スケジュールの管理と実行
+
+メソッド:
+  - __init__(poster): TweetPosterを注入
+  - add_scheduled_post(tweet_content, scheduled_time): 予約投稿を追加
+  - add_recurring_post(tweet_content, cron_expression): 定期投稿を追加
+  - remove_schedule(schedule_id): スケジュールを削除
+  - list_schedules(): 登録済みスケジュール一覧を取得
+  - start(): スケジューラーを開始
+  - stop(): スケジューラーを停止
+
+2.4 storage/database.py - データベース操作
+------------------------------------------
+
+クラス: Database
+責務: SQLiteデータベースの操作
+
+メソッド:
+  - __init__(db_path): DB接続を初期化
+  - init_tables(): テーブルを作成
+  - save_post_history(post): 投稿履歴を保存
+  - get_post_history(limit, offset): 投稿履歴を取得
+  - save_template(template): テンプレートを保存
+  - get_templates(): テンプレート一覧を取得
+  - save_schedule(schedule): スケジュールを保存
+  - get_schedules(): スケジュール一覧を取得
+
+2.5 storage/models.py - データモデル
+------------------------------------
+
+@dataclass Tweet:
+  - id: str
+  - content: str
+  - media_paths: List[str]
+  - posted_at: datetime
+  - status: str (success/failed/pending)
+  - error_message: str
+
+@dataclass Template:
+  - id: str
+  - name: str
+  - content: str
+  - created_at: datetime
+  - updated_at: datetime
+
+@dataclass Schedule:
+  - id: str
+  - tweet_content: str
+  - schedule_type: str (once/recurring)
+  - scheduled_time: datetime
+  - cron_expression: str
+  - is_active: bool
+
+================================================================================
+3. データベース設計
+================================================================================
+
+3.1 テーブル定義
+----------------
+
+[post_history テーブル]
++----------------+----------+---------------------+
+| カラム名       | 型       | 説明                |
++----------------+----------+---------------------+
+| id             | TEXT     | 主キー (UUID)       |
+| content        | TEXT     | 投稿内容            |
+| media_paths    | TEXT     | メディアパス (JSON) |
+| posted_at      | DATETIME | 投稿日時            |
+| status         | TEXT     | ステータス          |
+| error_message  | TEXT     | エラーメッセージ    |
+| tweet_id       | TEXT     | Twitter側のID       |
++----------------+----------+---------------------+
+
+[templates テーブル]
++----------------+----------+---------------------+
+| カラム名       | 型       | 説明                |
++----------------+----------+---------------------+
+| id             | TEXT     | 主キー (UUID)       |
+| name           | TEXT     | テンプレート名      |
+| content        | TEXT     | テンプレート内容    |
+| created_at     | DATETIME | 作成日時            |
+| updated_at     | DATETIME | 更新日時            |
++----------------+----------+---------------------+
+
+[schedules テーブル]
++-----------------+----------+----------------------+
+| カラム名        | 型       | 説明                 |
++-----------------+----------+----------------------+
+| id              | TEXT     | 主キー (UUID)        |
+| tweet_content   | TEXT     | 投稿内容             |
+| schedule_type   | TEXT     | once/recurring       |
+| scheduled_time  | DATETIME | 予約日時             |
+| cron_expression | TEXT     | cron式               |
+| is_active       | BOOLEAN  | 有効フラグ           |
+| created_at      | DATETIME | 作成日時             |
++-----------------+----------+----------------------+
+
+================================================================================
+4. 設定ファイル設計
+================================================================================
+
+4.1 config.yaml 構造
+--------------------
+
+# Twitter API認証情報（環境変数から取得推奨）
+twitter:
+  api_key: ${TWITTER_API_KEY}
+  api_secret: ${TWITTER_API_SECRET}
+  access_token: ${TWITTER_ACCESS_TOKEN}
+  access_token_secret: ${TWITTER_ACCESS_TOKEN_SECRET}
+  bearer_token: ${TWITTER_BEARER_TOKEN}
+
+# アプリケーション設定
+app:
+  log_level: INFO
+  log_file: logs/app.log
+  database_path: data/posts.db
+  template_dir: templates/
+
+# スケジューラー設定
+scheduler:
+  timezone: Asia/Tokyo
+  retry_count: 3
+  retry_interval: 60  # seconds
+
+# Rate Limit設定
+rate_limit:
+  max_tweets_per_15min: 50
+  wait_time_between_tweets: 5  # seconds
+
+================================================================================
+5. CLI設計
+================================================================================
+
+5.1 コマンド一覧
+----------------
+
+# ツイート投稿
+$ twitter-poster post "投稿内容"
+$ twitter-poster post "投稿内容" --media image1.jpg image2.jpg
+
+# テンプレート管理
+$ twitter-poster template add --name "挨拶" --content "おはようございます！"
+$ twitter-poster template list
+$ twitter-poster template delete <template_id>
+$ twitter-poster template post <template_id>
+
+# スケジュール管理
+$ twitter-poster schedule add "投稿内容" --at "2024-12-15 10:00"
+$ twitter-poster schedule add "投稿内容" --cron "0 9 * * *"
+$ twitter-poster schedule list
+$ twitter-poster schedule delete <schedule_id>
+
+# スケジューラー起動
+$ twitter-poster start
+
+# 履歴確認
+$ twitter-poster history
+$ twitter-poster history --limit 10
+
+# 設定確認
+$ twitter-poster config show
+
+================================================================================
+6. エラーハンドリング設計
+================================================================================
+
+6.1 エラー種別と対処
+--------------------
+
+[認証エラー]
+- 原因: API認証情報が無効
+- 対処: ログにエラー出力、ユーザーに認証情報確認を促す
+
+[Rate Limitエラー]
+- 原因: API呼び出し上限に到達
+- 対処: 指定時間待機後にリトライ
+
+[ネットワークエラー]
+- 原因: 通信障害
+- 対処: 設定されたリトライ回数まで再試行
+
+[バリデーションエラー]
+- 原因: 投稿内容が制限を超過
+- 対処: エラーメッセージを表示、投稿をスキップ
+
+[データベースエラー]
+- 原因: DB操作失敗
+- 対処: ログに記録、処理を中断
+
+================================================================================
+7. シーケンス図
+================================================================================
+
+7.1 ツイート投稿フロー
+----------------------
+
+User -> CLI: post "Hello"
+CLI -> TweetPoster: post(content)
+TweetPoster -> TwitterClient: post_tweet(content)
+TwitterClient -> Twitter API: POST /2/tweets
+Twitter API -> TwitterClient: Response (tweet_id)
+TwitterClient -> TweetPoster: Result
+TweetPoster -> Database: save_post_history()
+TweetPoster -> CLI: Success
+CLI -> User: "投稿完了: {tweet_id}"
+
+7.2 スケジュール投稿フロー
+--------------------------
+
+User -> CLI: schedule add "Hello" --at "2024-12-15 10:00"
+CLI -> PostScheduler: add_scheduled_post()
+PostScheduler -> Database: save_schedule()
+PostScheduler -> APScheduler: add_job()
+CLI -> User: "スケジュール登録完了"
+
+... (指定時刻になると) ...
+
+APScheduler -> PostScheduler: trigger job
+PostScheduler -> TweetPoster: post(content)
+TweetPoster -> TwitterClient: post_tweet(content)
+(以下、通常の投稿フローと同じ)
+
+================================================================================
+8. セキュリティ設計
+================================================================================
+
+8.1 認証情報の管理
+------------------
+- API認証情報は環境変数で管理
+- .envファイルは.gitignoreに追加
+- 本番環境では暗号化されたシークレット管理サービスを推奨
+
+8.2 必要な環境変数
+------------------
+TWITTER_API_KEY=<your_api_key>
+TWITTER_API_SECRET=<your_api_secret>
+TWITTER_ACCESS_TOKEN=<your_access_token>
+TWITTER_ACCESS_TOKEN_SECRET=<your_access_token_secret>
+TWITTER_BEARER_TOKEN=<your_bearer_token>
+
+================================================================================
+9. テスト方針
+================================================================================
+
+9.1 ユニットテスト
+------------------
+- 各モジュールの単体テストを実装
+- モック/スタブを使用してAPI呼び出しをシミュレート
+- pytest使用
+
+9.2 統合テスト
+--------------
+- Twitter APIとの実際の通信テスト（開発者アカウント使用）
+- エンドツーエンドのフロー確認
+
+9.3 テストカバレッジ
+--------------------
+- 目標: 80%以上
+
+================================================================================
+10. 今後の拡張案
+================================================================================
+
+- Webダッシュボード（Flask/FastAPI）
+- 複数アカウント対応
+- 投稿分析機能
+- リプライ/リツイート自動化
+- Discord/Slack通知連携
+- Docker対応
+
+================================================================================
+                                    以上
+================================================================================
